@@ -170,29 +170,28 @@ public class MainActivity extends Activity {
      *   5. SubscriptionInfo.getNumber()                     — legacy fallback
      */
     private String resolveNumber(SubscriptionInfo s) {
-        if (s == null) return null;
-        SubscriptionManager sm = (SubscriptionManager)
-            getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE);
-        int subId = s.getSubscriptionId();
+    if (s == null) return null;
+    int subId = s.getSubscriptionId();
+
+    
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         try {
-            String n = sm.getPhoneNumber(subId);
-            if (n != null && !n.isEmpty()) return n;
-        } catch (Exception ignored) {}
-        int[] sources = {
-            SubscriptionManager.PHONE_NUMBER_SOURCE_IMS,
-            SubscriptionManager.PHONE_NUMBER_SOURCE_CARRIER,
-            SubscriptionManager.PHONE_NUMBER_SOURCE_UICC
-        };
-        for (int src : sources) {
-            try {
-                String n = sm.getPhoneNumber(subId, src);
-                if (n != null && !n.isEmpty()) return n;
-            } catch (Exception ignored) {}
-        }
+            SubscriptionManager sm = getSystemService(SubscriptionManager.class);
+            if (sm != null) {
+                String n1 = sm.getPhoneNumber(subId);
+                if (n1 != null && !n1.isEmpty()) return n1;
+            }
+        } catch (Throwable ignored) {}
+    }
+
+
+    try {
         String n = s.getNumber();
         if (n != null && !n.isEmpty()) return n;
-        return null;
-    }
+    } catch (Throwable ignored) {}
+
+    return null;
+}
 
     private void autofillDestForSender(int senderPos) {
         if (subs == null || subs.isEmpty()) return;

